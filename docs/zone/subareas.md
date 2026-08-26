@@ -63,7 +63,7 @@ The **first character of `sourceId`** classifies the volume:
 | `sourceId[0]` | Kind | Meaning |
 |---|---|---|
 | `'m'` | **sub-area** | building interior; `param` = the **sub-area id** |
-| `'z'` | zone line / entrance | `destId` set ⇒ transition (server-coordinated); `destId` 0 ⇒ entrance marker |
+| `'z'` | zone line / entrance | `destId` set ⇒ transition (server-coordinated); `destId` 0 ⇒ entrance marker. They come in pairs — trigger, then the marker you arrive on coming the *other* way — and `destId` names the marker in the destination zone. The id is `'z'` + zone id in base 36 + an index: North Gustaberg (106) owns `z2y0…f`, its trigger `z2y0` names `z6k1`, and Port Bastok (236 = 6·36+20) owns `z6k*` and points `z6k0` back at `z2y1`. Checked against all six of North Gustaberg's neighbours. `xi zone export --json` decodes them as `zone_lines`. |
 | `'_'` | door | animated door |
 | `'f'` | fishing area | |
 

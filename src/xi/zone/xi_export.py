@@ -918,6 +918,86 @@ def _subarea_list(data: bytes) -> list:
         return []
 
 
+_TAG_DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz'
+
+
+def _zone_tag_id(tag: str) -> Optional[int]:
+    """Zone id from a `0x36` DatId tag: ``'z'`` + zone id in base 36 + an entry index.
+
+    Not a documented format — read off the DATs. North Gustaberg (106) names all
+    its own volumes ``z2y?`` (2·36 + 34 = 106); its lines point at ``z6k1``,
+    ``z2z5``, ``z301``, ``z3z1``, ``z5b3``, ``z0b1``, and the zones with those
+    prefixes on their *own* volumes are Port Bastok 236, South Gustaberg 107,
+    Konschtat 108, Palborough 143, Dangruf Wadi 191, Oldton Movalpolos 11 —
+    every one a North Gustaberg neighbour. Six for six, including the two
+    (`i`/`k`, 234 vs 236) that would have told a wrong alphabet apart."""
+    if len(tag) != 4 or tag[0] != 'z':
+        return None
+    try:
+        return _TAG_DIGITS.index(tag[1]) * 36 + _TAG_DIGITS.index(tag[2])
+    except ValueError:
+        return None
+
+
+def _trigger_volumes(data: bytes) -> list:
+    """Every `0x36` ZoneInteraction OBB, not just the sub-area ones.
+
+    The zone lines come in pairs: a ``'z'`` entry with a ``dest`` is the trigger
+    volume you walk into, and the ``'z'`` entry beside it with no ``dest`` is
+    the entrance marker — where you *arrive* coming the other way. The pairing
+    is cross-zone: North Gustaberg's ``z2y0`` names ``z6k1``, which is Port
+    Bastok's marker, and Port Bastok's ``z6k0`` names ``z2y1``, North
+    Gustaberg's. So a zone's markers are its spawn points, and each trigger
+    says which marker in which zone it delivers you to. Positions are raw
+    FFXI world coordinates, like a placement's."""
+    import struct as _s
+    kinds = {'m': 'sub_area', 'z': 'zone_line', '_': 'door', 'f': 'fishing'}
+    names = {}
+    try:
+        from xi.zone.xi_list import get_zone_entries
+        names = {e['id']: e['name'] for e in get_zone_entries(path_prefix='')}
+    except Exception:
+        pass
+    out, pos, length = [], 0, len(data)
+    while pos + 16 <= length:
+        meta = _s.unpack_from("<I", data, pos + 4)[0]
+        size = ((meta >> 7) & 0xFFFFF) * 0x10
+        if size <= 0:
+            break
+        if (meta & 0x7F) == 0x36 and data[pos + 0x10:pos + 0x13] == b"RID":
+            ds = pos + 0x10
+            q = ds + _s.unpack_from("<I", data, ds + 0x10)[0]
+            n = _s.unpack_from("<I", data, q)[0]
+            q += 0x10
+            for i in range(n):
+                b = q + i * 0x40
+                if b + 0x40 > pos + size:
+                    break
+                src = data[b + 0x24:b + 0x28].decode('ascii', 'replace')
+                dst_raw = data[b + 0x28:b + 0x2C]
+                dst = dst_raw.decode('ascii', 'replace') if dst_raw.strip(b'\0 ') else None
+                entry = {
+                    'kind': kinds.get(src[:1], 'unknown'),
+                    'id': src,
+                    'pos': list(_s.unpack_from("<3f", data, b)),
+                    'rot': list(_s.unpack_from("<3f", data, b + 0x0C)),
+                    'size': list(_s.unpack_from("<3f", data, b + 0x18)),
+                    'dest': dst,
+                    'param': _s.unpack_from("<I", data, b + 0x2C)[0],
+                }
+                if entry['kind'] == 'zone_line':
+                    if dst is None:
+                        entry['role'] = 'entrance'
+                    else:
+                        zid = _zone_tag_id(dst)
+                        entry['role'] = 'trigger'
+                        entry['dest_zone_id'] = zid
+                        entry['dest_zone_name'] = names.get(zid)
+                out.append(entry)
+        pos = (pos + size + 0xF) & ~0xF
+    return out
+
+
 def export_zone_json(dat_path: Path, output_dir: Path,
                      source: Optional[Path] = None) -> Path:
     """Export zone metadata (placements, weather audio, companions, sub-areas) to JSON."""
@@ -991,6 +1071,9 @@ def export_zone_json(dat_path: Path, output_dir: Path,
     # --- sub-areas ---
     sub_areas = _subarea_list(bytes(data))
 
+    # --- zone lines, doors, fishing volumes (the whole 0x36 section) ---
+    trigger_volumes = _trigger_volumes(bytes(data))
+
     # --- collision presence ---
     has_collision = any(s.type_code == SECTION_TYPE_ZONE_DEF for s in sections)
 
@@ -1010,6 +1093,8 @@ def export_zone_json(dat_path: Path, output_dir: Path,
         'sound_fx': sound_fx,
         'companion_dats': companions,
         'sub_areas': sub_areas,
+        'zone_lines': [t for t in trigger_volumes if t['kind'] == 'zone_line'],
+        'trigger_volumes': trigger_volumes,
         'collision': {'present': has_collision},
     }
 
