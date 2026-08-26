@@ -64,6 +64,25 @@ ROT_Z_180 = [0.0, 0.0, 1.0, 0.0]
 # Texture alpha scaling (DEFAULT_ALPHA_SCALE / scale_alpha) lives in
 # xi.utils.xi_core, shared with the entity-mesh exporter.
 
+# How far a blend-detail decal is pushed out along its vertex normals, in metres,
+# so it clears the coplanar opaque base it duplicates and stops z-fighting on the
+# hills. See mesh_for(). Asserted (tuned by eye), not decoded from the DAT: below
+# anything visible on a mesh tens of metres across, and the same 1.5 cm the demo's
+# old run-time material `grow` used before this was baked into the geometry.
+DECAL_GROW = 0.015
+
+
+def _offset_along_normal(pos, normal, dist):
+    """Move `pos` `dist` metres along the (re-normalised) `normal`. The DAT's
+    normals are not guaranteed unit length, so normalise first — otherwise the
+    offset would scale with the stored normal's magnitude."""
+    nx, ny, nz = normal
+    mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if mag < 1e-8:
+        return pos
+    s = dist / mag
+    return (pos[0] + nx * s, pos[1] + ny * s, pos[2] + nz * s)
+
 
 @dataclass
 class Placement:
@@ -421,6 +440,7 @@ def build_glb(dat_path: Path, output_dir: Path, meshes_by_name: Dict[str, List[Z
               write_loose_textures: bool = True,
               opaque_nonblend: bool = False,
               drop_names: Optional[set] = None,
+              lift_decals: bool = False,
               out_stem: Optional[str] = None) -> List[Path]:
     # out_stem overrides the .glb filename stem (default: dat_path.stem) — used by
     # --objects to write one <meshname>.glb per object instead of one zone file.
@@ -504,6 +524,21 @@ def build_glb(dat_path: Path, output_dir: Path, meshes_by_name: Dict[str, List[Z
                 normals.extend(prim.normals)
                 uvs.extend(prim.uvs)
                 colors.extend(prim.colors)
+            # The blend-detail surfaces (`is_alpha`, exported `*_alpha` / BLEND)
+            # are a byte-for-byte copy of the opaque base they overlay — measured
+            # on North Gustaberg: 0.0 m vertex delta, 49,490 duplicate triangles
+            # zone-wide. Coplanar at equal depth the GPU cannot decide which wins
+            # per pixel, and the choice flips as the camera moves, so the hills
+            # z-fight. Pushing the decal DECAL_GROW along its own vertex normals
+            # clears the base in the geometry itself. This is renderer-independent
+            # (a BaseMaterial3D `grow` flag is not — Godot's Compatibility/WebGL
+            # renderer ignores it), so the fix rides in the .glb for every
+            # consumer: web, Blender, Unreal. The base keeps its exact vertices.
+            # Off by default (--lift-decals): it perturbs the geometry, and a DCC
+            # round-trip through `zone import` should see the untouched mesh.
+            if is_alpha and lift_decals:
+                positions = [_offset_along_normal(p, n, DECAL_GROW)
+                             for p, n in zip(positions, normals)]
             pmin, pmax = compute_min_max_vec3(positions)
             attrs = {
                 "POSITION": builder.add_accessor(pack_vec3(positions), 5126, "VEC3", len(positions), target=34962, min_value=pmin, max_value=pmax),
@@ -1117,7 +1152,8 @@ def export_objects(dat_path: Path, output_dir: Path,
                    textures: Dict[str, TextureImage], fbx: bool = True,
                    raw: bool = False, right_handed: bool = False,
                    alpha_scale: float = DEFAULT_ALPHA_SCALE,
-                   skip_sky: bool = False, drop_names: Optional[set] = None) -> List[Path]:
+                   skip_sky: bool = False, drop_names: Optional[set] = None,
+                   lift_decals: bool = False) -> List[Path]:
     """Export each unique zone mesh as its own ``<meshname>.glb`` (+ ``.fbx`` if
     ``fbx``) into ``output_dir``. Each object is emitted in local space at the
     origin (its raw geometry), oriented by the same ``ffxi_root_correction`` node
@@ -1140,7 +1176,8 @@ def export_objects(dat_path: Path, output_dir: Path,
                            rotation=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0))]
         out = build_glb(dat_path, output_dir, {name: meshes_by_name[name]}, ident, textures,
                         raw=raw, right_handed=right_handed, alpha_scale=alpha_scale,
-                        write_loose_textures=fbx, out_stem=sanitize_filename(name))
+                        write_loose_textures=fbx, lift_decals=lift_decals,
+                        out_stem=sanitize_filename(name))
         paths.append(out[0])
         if fbx:
             print(f"  [{i}/{len(names)}] {name} -> fbx")
@@ -1151,7 +1188,8 @@ def export_objects(dat_path: Path, output_dir: Path,
 def export_zone(dat_path: Path, output_dir: Path, fbx: bool = True, skip_sky: bool = False,
                 raw: bool = False, right_handed: bool = False, source: Optional[Path] = None,
                 collision: bool = False, alpha_scale: float = DEFAULT_ALPHA_SCALE,
-                as_json: bool = False, no_vfx: bool = False, objects: bool = False) -> List[Path]:
+                as_json: bool = False, no_vfx: bool = False, objects: bool = False,
+                lift_decals: bool = False) -> List[Path]:
     # `source` lets us read the geometry from a different file (e.g. the pristine
     # original) while still naming the output after the original DAT.
     src = source or dat_path
@@ -1165,13 +1203,13 @@ def export_zone(dat_path: Path, output_dir: Path, fbx: bool = True, skip_sky: bo
         # of loose .png textures in the folder so the per-object FBX materials resolve.
         paths = export_objects(dat_path, output_dir, meshes_by_name, textures, fbx=fbx,
                                raw=raw, right_handed=right_handed, alpha_scale=alpha_scale,
-                               skip_sky=skip_sky, drop_names=drop_names)
+                               skip_sky=skip_sky, drop_names=drop_names, lift_decals=lift_decals)
         if as_json:
             paths.append(export_zone_json(dat_path, output_dir, source=source))
         return paths
     paths = build_glb(dat_path, output_dir, meshes_by_name, placements, textures,
                       skip_sky=skip_sky, raw=raw, right_handed=right_handed, alpha_scale=alpha_scale,
-                      drop_names=drop_names)
+                      drop_names=drop_names, lift_decals=lift_decals)
     if fbx:
         fbx_path = convert_glb_to_fbx(paths[0])
         paths.append(fbx_path)
@@ -1202,6 +1240,7 @@ def main() -> int:
     parser.add_argument("--objects", dest="objects", action="store_true", help="Export each mesh as its own <meshname>.glb/.fbx into <stem>_objects/ (local space, at origin) instead of one combined zone file")
     parser.add_argument("--raw", action="store_true", help="Omit the orientation-correction node (raw FFXI coords; view-only, do not re-import)")
     parser.add_argument("--right-handed", action="store_true", help="Bake the handedness flip into geometry (for game engines like Godot/Unreal that drop negative node-scale -> un-mirrored, collidable)")
+    parser.add_argument("--lift-decals", dest="lift_decals", action="store_true", help="Push each blend-detail (_alpha) surface 1.5 cm out along its normals so it clears the coplanar opaque base it duplicates -> no z-fighting on hills, renderer-independent (fixes Godot's Compatibility/WebGL renderer, where a material grow flag is ignored)")
     parser.add_argument("--base", action="store_true", help="Export from the pristine original instead of your edited DAT")
     parser.add_argument("--collision", action="store_true", help="Also dump the player-collision mesh (0x1C MZB) to <stem>.collision.obj")
     parser.add_argument("--json", action="store_true", dest="as_json",
@@ -1223,7 +1262,8 @@ def main() -> int:
     for path in export_zone(dat_path, output_dir, fbx=args.fbx, skip_sky=args.skip_sky, raw=args.raw,
                             right_handed=args.right_handed, source=source,
                             collision=args.collision, alpha_scale=args.alpha_scale,
-                            as_json=args.as_json, no_vfx=args.no_vfx, objects=args.objects):
+                            as_json=args.as_json, no_vfx=args.no_vfx, objects=args.objects,
+                            lift_decals=args.lift_decals):
         print(f"Exported: {path}")
     return 0
 
@@ -1259,6 +1299,12 @@ import click as _click  # noqa: E402
                help="Omit the orientation-correction node — raw FFXI coords (view-only; a raw export is not meant to be re-imported)")
 @_click.option("--right-handed", "right_handed", is_flag=True,
                help="Bake the handedness flip into geometry for game engines (Godot/Unreal drop negative node-scale, which mirrors the zone and breaks collision); un-mirrored and collidable")
+@_click.option("--lift-decals", "lift_decals", is_flag=True,
+               help="Push each blend-detail (_alpha) surface 1.5 cm out along its normals so it clears "
+                    "the coplanar opaque base it byte-for-byte duplicates. Stops the hills z-fighting, "
+                    "in the geometry itself rather than via a material flag — so it survives to any "
+                    "renderer, including Godot's Compatibility/WebGL one, which ignores BaseMaterial3D "
+                    "grow. Off by default: a DCC round-trip through `zone import` wants the raw mesh.")
 @_click.option("--base", "use_base", is_flag=True,
                help="Export from the pristine original instead of your edited DAT — handy to regenerate a clean model after editing")
 @_click.option("--collision", is_flag=True,
@@ -1273,7 +1319,7 @@ import click as _click  # noqa: E402
                     "alpha at half scale (0x80 = opaque), so the default 2.0 makes opaque texels fully "
                     "opaque (matching the game) while preserving real cutouts/gradients. Pass 1.0 for "
                     "the raw, faint FFXI alpha, or a higher value to force more opacity.")
-def cmd(dat_path: str, output, fbx: bool, skip_sky: bool, no_vfx: bool, objects: bool, raw: bool, right_handed: bool, use_base: bool,
+def cmd(dat_path: str, output, fbx: bool, skip_sky: bool, no_vfx: bool, objects: bool, raw: bool, right_handed: bool, lift_decals: bool, use_base: bool,
         collision: bool, as_json: bool, alpha_scale: float):
     """Export a zone's static mesh + textures to a self-contained .glb.
 
@@ -1304,7 +1350,7 @@ def cmd(dat_path: str, output, fbx: bool, skip_sky: bool, no_vfx: bool, objects:
         paths = export_zone(resolved, output_dir, fbx=fbx, skip_sky=skip_sky, raw=raw,
                             right_handed=right_handed, source=source,
                             collision=collision, alpha_scale=alpha_scale, as_json=as_json,
-                            no_vfx=no_vfx, objects=objects)
+                            no_vfx=no_vfx, objects=objects, lift_decals=lift_decals)
     except ValueError as e:
         raise _click.ClickException(str(e))
     if objects:

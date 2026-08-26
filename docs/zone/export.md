@@ -4,8 +4,10 @@ Export an FFXI **zone** (static area geometry) to a self-contained `.glb` and a
 texture-embedded `.fbx`, with every object instanced and placed in world space.
 
 ```bash
-uv run xi zone export <dat> [--fbx] [--no-sky] [--no-vfx] [--objects] [--collision] [--base] [--raw] [--alpha-scale N]
+uv run xi zone export <dat> [--fbx] [--no-sky] [--no-vfx] [--objects] [--collision] [--json] [--right-handed] [--lift-decals] [--base] [--raw] [--alpha-scale N]
 uv run xi zone export ROM/1/41            # Lower Jeuno
+# A zone for a game engine (Godot/Unreal), collision + metadata + decal lift:
+uv run xi zone export ROM/0/123 --right-handed --collision --json --lift-decals
 ```
 
 `<dat>` may be a ROM-relative spec like `ROM/1/41` (resolved against `FFXI_DIR`).
@@ -38,6 +40,8 @@ Zones are a different format from entity models (no skeleton); see
 | `--objects` | Export **each mesh as its own file** — `<meshname>.glb` (and `<meshname>.fbx` with `--fbx`) into a `<stem>_objects/` subfolder, instead of one combined zone file. Each object is emitted in local space at the origin (its raw geometry) with textures embedded, oriented by the same `ffxi_root_correction` node. Honors `--no-sky`/`--no-vfx` for which meshes are written. **Note:** with `--fbx` this spawns Blender once per object, so a full zone (100s of meshes) takes a while. |
 | `--collision` | Also dump the **player-collision mesh** (the `0x1C` MZB triangle soup) to `<stem>.collision.obj` + `.mtl` + `.collision.json`. Same frame as the `.glb` so it overlays. See [collision.md](collision.md). |
 | `--json` | Also write `<stem>.zone.json`: every placement (TRS, LOD radii, links), mesh and texture lists, weather and its ambient-sound refs, companion DATs, sub-areas, and the whole `0x36` trigger-volume section as `trigger_volumes` with the zone lines repeated as `zone_lines` — each trigger carrying the decoded `dest_zone_id`/`dest_zone_name`, each entrance marker being the arrival point for the line before it (see [subareas.md](subareas.md)). |
+| `--right-handed` | Bake the FFXI→glTF handedness flip into a single 180° rotation about Z (no negative node-scale), so game engines that drop non-uniform/negative node scale (Godot, Unreal) get the un-mirrored layout with collision and lighting intact. Use this for any engine target; DCC viewers can omit it. See [format.md](format.md). |
+| `--lift-decals` | Push each blend-detail (`*_alpha`) surface 1.5 cm out along its vertex normals so it clears the coplanar opaque base it duplicates. See [Blend-detail decals](#blend-detail-decals---lift-decals) below. |
 | `--base` | Export from the pristine original instead of your edited DAT — handy to regenerate a clean model after edits. |
 | `--raw` | Omit the orientation-correction node (raw FFXI coords). View-only — a raw export is not meant to be re-imported. |
 | `--alpha-scale N` | Multiply texture alpha by `N` (clamped to 255) before writing the PNGs. **Default `2.0`** — see below. Pass `1.0` for the raw FFXI alpha, or higher to force more opacity. |
@@ -53,6 +57,36 @@ would read as **~50% transparent** in Blender/C4D/etc.
 The exporter bakes the same ×2 into the PNG by default, so opaque texels come out
 opaque while real cutouts (alpha 0) and gradients scale proportionally — matching
 the in-game look. Pass `--alpha-scale 1.0` to keep the raw (faint) FFXI alpha.
+
+## Blend-detail decals (`--lift-decals`)
+
+Many zones ship a **blend-detail decal** over their terrain: a second, translucent
+copy of a hill or path surface (exported as the `*_alpha` / glTF `BLEND` materials)
+laid exactly on top of the opaque base to add a darker detail pass. Measured on
+North Gustaberg the two are a byte-for-byte copy — **0.0 m vertex delta, 49,490
+duplicate triangles zone-wide**. Coplanar at equal depth, the GPU cannot decide
+which surface wins per pixel, and the choice flips as the camera moves, so the
+hills z-fight.
+
+`--lift-decals` pushes every such surface `DECAL_GROW = 0.015` m (1.5 cm, asserted
+— tuned by eye, not decoded) out along its own (re-normalised) vertex normals, so
+it clears the base in the geometry itself. The base keeps its exact vertices. This
+is **off by default**: it perturbs the mesh, and a DCC round-trip through
+`zone import` should see the untouched geometry. It is baked into the `.glb`
+(not a material flag), so the fix rides along for every consumer — Blender, Unreal,
+and Godot's Forward+ renderer, where 1.5 cm cleanly resolves the depth test.
+
+**Caveat — low-precision depth renderers.** 1.5 cm is *not* enough for a renderer
+with a low-precision (24-bit integer) depth buffer and a wide near/far range, such
+as Godot's **Compatibility / WebGL2** renderer used by the web demo build. Measured
+there (`godot --rendering-method gl_compatibility`, North Gustaberg): the coplanar
+decals still z-fight into dark patches, and rendering the terrain untextured
+(flat colour) shows the artifact is purely geometric — it is the same z-fighting,
+not texture moiré. A much larger lift (~1 m) clears it but floats the decals
+visibly. Forward+ (the macOS/desktop demo) is unaffected. Fully fixing the
+Compatibility renderer needs more than this lift — e.g. merging the decal into the
+base surface, or a renderer depth bias — and is tracked as an open item; see
+`godot-viewer/README.md` (Zones).
 
 ## Skybox vs placed geometry
 
