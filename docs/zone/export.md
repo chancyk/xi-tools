@@ -61,12 +61,20 @@ the in-game look. Pass `--alpha-scale 1.0` to keep the raw (faint) FFXI alpha.
 ## Blend-detail decals (`--lift-decals`)
 
 Many zones ship a **blend-detail decal** over their terrain: a second, translucent
-copy of a hill or path surface (exported as the `*_alpha` / glTF `BLEND` materials)
+surface over a hill or path (exported as the `*_alpha` / glTF `BLEND` materials)
 laid exactly on top of the opaque base to add a darker detail pass. Measured on
-North Gustaberg the two are a byte-for-byte copy — **0.0 m vertex delta, 49,490
+North Gustaberg the overlapping triangles sit at **0.0 m vertex delta, 49,490
 duplicate triangles zone-wide**. Coplanar at equal depth, the GPU cannot decide
 which surface wins per pixel, and the choice flips as the camera moves, so the
 hills z-fight.
+
+The positions are duplicated; the rest is not. Across the GLB's 205 unique
+meshes, 3,522 of 6,519 decal triangles (54%) match a base triangle's positions
+exactly — but 1,778 of those sample a *different* texture than the base under
+them, and 3,460 of the 3,522 carry unrelated UVs, with base and `_alpha` sharing
+one glTF texture index. So the decal is a real second detail pass rather than a
+redundant copy: dropping it loses detail, and merging it into the base would
+need a per-mesh UV re-atlas, not an offline image blend.
 
 `--lift-decals` pushes every such surface `DECAL_GROW = 0.015` m (1.5 cm, asserted
 — tuned by eye, not decoded) out along its own (re-normalised) vertex normals, so
@@ -76,17 +84,16 @@ is **off by default**: it perturbs the mesh, and a DCC round-trip through
 (not a material flag), so the fix rides along for every consumer — Blender, Unreal,
 and Godot's Forward+ renderer, where 1.5 cm cleanly resolves the depth test.
 
-**Caveat — low-precision depth renderers.** 1.5 cm is *not* enough for a renderer
-with a low-precision (24-bit integer) depth buffer and a wide near/far range, such
-as Godot's **Compatibility / WebGL2** renderer used by the web demo build. Measured
-there (`godot --rendering-method gl_compatibility`, North Gustaberg): the coplanar
-decals still z-fight into dark patches, and rendering the terrain untextured
-(flat colour) shows the artifact is purely geometric — it is the same z-fighting,
-not texture moiré. A much larger lift (~1 m) clears it but floats the decals
-visibly. Forward+ (the macOS/desktop demo) is unaffected. Fully fixing the
-Compatibility renderer needs more than this lift — e.g. merging the decal into the
-base surface, or a renderer depth bias — and is tracked as an open item; see
-`godot-viewer/README.md` (Zones).
+**1.5 cm is enough on a low-precision depth buffer too.** This was doubted for a
+while — the web demo's ground showed dark patches under Godot's
+**Compatibility / WebGL2** renderer, which read as the lift being too small for a
+24-bit integer depth buffer over a wide near/far range. It was not: painting the
+decals flat red under `godot --rendering-method gl_compatibility` draws crisp
+solid polygons, the same as Forward+, so the decals were clearing the base on
+both. The patches were shadow-map acne on the demo's own directional light,
+which the lift merely made visible by moving the decal to the other side of the
+bias. See the root `README.md` → **The two renderers** for the elimination chain
+and the fix (the zone draws unlit, as the client draws it).
 
 ## Skybox vs placed geometry
 
