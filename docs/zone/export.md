@@ -76,6 +76,24 @@ one glTF texture index. So the decal is a real second detail pass rather than a
 redundant copy: dropping it loses detail, and merging it into the base would
 need a per-mesh UV re-atlas, not an offline image blend.
 
+**A decal's vertex alpha is its fade, and is exported as such.** `COLOR_0` alpha
+is pinned to 1.0 on an opaque base — the texture already carries the
+(`scale_alpha`'d) cutout, and folding doubled vertex alpha in would punch holes
+wherever a vert is low — but a `BLEND` decal's vertex alpha is not a cutout: it
+is the weight the client fades the detail pass with. Pinning it made the decals
+draw full strength edge to edge, as hard-edged opaque quads over the ground.
+Measured on North Gustaberg (half scale, so 0.5 is opaque):
+
+| mesh | base | decal |
+|---|---|---|
+| `yama03_m` | 1.00 flat | 0.00 – 0.49, mean 0.30 |
+| `miti02_m` | 0.50 – 1.00 | 0.00 – 0.50, mean 0.24 |
+| `mawari01_m` | 0.50 flat | 0.00 – 0.49, mean 0.24 |
+
+Every base is >= 0.5 and stays opaque through the doubling; every decal ramps
+from 0. `build_glb` therefore writes `min(1, a * 2)` for `BLEND` surfaces and
+keeps 1.0 for the rest.
+
 `--lift-decals` pushes every such surface `DECAL_GROW = 0.015` m (1.5 cm, asserted
 — tuned by eye, not decoded) out along its own (re-normalised) vertex normals, so
 it clears the base in the geometry itself. The base keeps its exact vertices. This

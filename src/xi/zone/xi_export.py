@@ -549,13 +549,29 @@ def build_glb(dat_path: Path, output_dir: Path, meshes_by_name: Dict[str, List[Z
             # the engine draws final = texture * vertexColour * 2, so a raw texture dump
             # looks faint. Pre-doubling RGB here (clamped) makes a glTF viewer's
             # baseColorTexture * COLOR_0 reproduce the in-game brightness — same as the
-            # editor's old-view bake in web/leveleditor/main.js (min(1, c*2)). Alpha is
-            # pinned to 1.0: the texture already carries the (scale_alpha'd) cutout, and
-            # folding doubled vertex-alpha in would punch holes wherever a vert's alpha
-            # is low (this zone has verts at 0x00).
+            # editor's old-view bake in web/leveleditor/main.js (min(1, c*2)).
+            #
+            # Alpha divides by surface class. On an **opaque base** it is pinned to
+            # 1.0: the texture already carries the (scale_alpha'd) cutout, and folding
+            # doubled vertex-alpha in would punch holes wherever a vert's alpha is low.
+            # On a **blend-detail decal** that same vertex alpha is not a cutout at
+            # all — it is the fade that decides how strongly the detail pass shows,
+            # and dropping it is what made the decals draw as hard-edged opaque
+            # quads over the ground instead of a soft pass blended into it.
+            #
+            # Measured on North Gustaberg, vertex alpha per surface (FFXI's half
+            # scale, so 0.5 is opaque and the same *2 as the colour applies):
+            #
+            #   yama03_m   base   1.00 flat          decal  0.00 - 0.49, mean 0.30
+            #   miti02_m   base   0.50 - 1.00        decal  0.00 - 0.50, mean 0.24
+            #   mawari01_m base   0.50 flat          decal  0.00 - 0.49, mean 0.24
+            #
+            # Every base sits at >= 0.5 and so survives the doubling as opaque, and
+            # every decal ramps from 0. That is the ramp the client fades them with.
             if colors:
-                col2x = [(min(1.0, r * 2.0), min(1.0, g * 2.0), min(1.0, b * 2.0), 1.0)
-                         for (r, g, b, _a) in colors]
+                col2x = [(min(1.0, r * 2.0), min(1.0, g * 2.0), min(1.0, b * 2.0),
+                          min(1.0, a * 2.0) if is_alpha else 1.0)
+                         for (r, g, b, a) in colors]
                 attrs["COLOR_0"] = builder.add_accessor(pack_vec4(col2x), 5126, "VEC4", len(col2x), target=34962)
             mesh_prims.append({"attributes": attrs, "mode": 4, "material": material_for(tex_key, is_alpha)})
         mesh_index_by_name[name] = len(meshes)
